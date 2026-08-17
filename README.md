@@ -38,7 +38,8 @@ This puts `generate-tasks` and `gacm` on your `PATH` via npm's global bin direct
 ## `generate-tasks`
 
 Walks a configurable set of directories for git repos, pulls your commits in
-a given time window (matched against each repo's `git config user.name` /
+a given time window across all local and remote-tracking branches (matched
+against each repo's `git config user.name` /
 `user.email`), groups them by project, and hands them to an AI CLI to
 rewrite as polished bullet points for a standup/status update. If no AI tool
 is configured or available, it just prints the raw commit list.
@@ -65,6 +66,7 @@ environment variables or a JSON config file.
 | `GENERATE_TASKS_DEPTH`   | `4`               | Max directory depth to search for `.git` folders                      |
 | `GENERATE_TASKS_AI`      | `agy`             | AI CLI to format the report (`agy`, `opencode`, `claude`, `none`, or any `--print`-style CLI) |
 | `GENERATE_TASKS_CONFIG`  | `~/.config/generate-tasks/config.json` | Path to the JSON config file (see below) |
+| `GENERATE_TASKS_FETCH`   | `false`          | `1`/`true` to run `git fetch --all --prune` in each repo before scanning, so work pushed to GitHub/GitLab appears |
 
 ```bash
 export GENERATE_TASKS_DIRS="$HOME/Developer:$HOME/work"
@@ -83,6 +85,7 @@ cp config.example.json ~/.config/generate-tasks/config.json
   "scanDirs": ["~/Developer", "~/work"],
   "scanDepth": 4,
   "aiTool": "agy",
+  "fetchFirst": false,
   "friendlyNames": {
     "my-backend-repo": "My Backend",
     "my-frontend-repo": "My Frontend"
@@ -92,6 +95,7 @@ cp config.example.json ~/.config/generate-tasks/config.json
 
 - `scanDirs` / `scanDepth` — same as the env vars above; env vars take priority if both are set.
 - `aiTool` — same as `GENERATE_TASKS_AI`; env var takes priority if set.
+- `fetchFirst` — same as `GENERATE_TASKS_FETCH`; set to `true` to fetch from all remotes before scanning. Useful for repos hosted on GitHub/GitLab where you push work from other machines or branches that are only fetched, not checked out. Fetches that fail (offline, bad auth) are silently ignored.
 - `friendlyNames` — maps a repo's directory name to a display name in the report. Any repo not listed falls back to a title-cased version of its directory name (e.g. `my-cool-app` → `My Cool App`), so this is entirely optional.
 
 ---

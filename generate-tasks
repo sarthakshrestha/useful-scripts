@@ -46,6 +46,10 @@ function getScanDirs() {
 
 const SCAN_DEPTH = process.env.GENERATE_TASKS_DEPTH || config.scanDepth || 4;
 
+const FETCH_FIRST = process.env.GENERATE_TASKS_FETCH
+  ? process.env.GENERATE_TASKS_FETCH !== '0' && process.env.GENERATE_TASKS_FETCH !== 'false'
+  : config.fetchFirst === true;
+
 function getProjectName(repoPath) {
   const dirName = path.basename(repoPath);
   if (friendlyNames[dirName]) {
@@ -164,6 +168,15 @@ function main() {
 
   for (const repo of reposList) {
     try {
+      // Optionally refresh remote refs (e.g. work pushed to GitHub/GitLab)
+      if (FETCH_FIRST) {
+        try {
+          execSync('git fetch --all --prune', { cwd: repo, encoding: 'utf8', timeout: 60000, stdio: 'ignore' });
+        } catch (e) {
+          // Offline or auth failure — fall back to the refs we already have
+        }
+      }
+
       // Find author name/email from git config to search specifically for the user's commits
       let authorFilter = '';
       try {
@@ -176,8 +189,8 @@ function main() {
         // Fallback to searching globally if local config fails
       }
 
-      // Query git commits within the date range
-      const cmd = `git log ${authorFilter} --since="${since}" --until="${until}" --pretty=format:"%s" --no-merges`;
+      // Query git commits within the date range (all local + remote-tracking branches)
+      const cmd = `git log --all ${authorFilter} --since="${since}" --until="${until}" --pretty=format:"%s" --no-merges`;
       const logOutput = execSync(cmd, { cwd: repo, encoding: 'utf8' }).trim();
 
       if (logOutput) {
