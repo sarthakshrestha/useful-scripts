@@ -31,6 +31,8 @@ npm link
 
 This puts `generate-tasks` and `gacm` on your `PATH` via npm's global bin directory.
 
+**Option C — let an AI set it up:** paste the contents of [`ai-guide.md`](./ai-guide.md) into your AI coding assistant (Claude Code, Cursor, etc.) with this repo as the working directory, and ask it to follow the instructions. It will install both scripts, put them on your `PATH`, detect which AI CLI you have installed, and configure it as the default — all in one go.
+
 ---
 
 ## `generate-tasks`
