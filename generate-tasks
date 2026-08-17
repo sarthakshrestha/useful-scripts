@@ -160,9 +160,12 @@ function main() {
 
   // Aggregate commits
   const allCommits = {};
+  const allStashes = {};
   let totalCommitsCount = 0;
+  let totalStashesCount = 0;
 
   for (const repo of reposList) {
+    const projectName = getProjectName(repo);
     try {
       // Find author name/email from git config to search specifically for the user's commits
       let authorFilter = '';
@@ -181,7 +184,6 @@ function main() {
       const logOutput = execSync(cmd, { cwd: repo, encoding: 'utf8' }).trim();
 
       if (logOutput) {
-        const projectName = getProjectName(repo);
         const commits = logOutput.split('\n').filter(Boolean);
         if (commits.length > 0) {
           if (!allCommits[projectName]) {
@@ -191,35 +193,84 @@ function main() {
           totalCommitsCount += commits.length;
         }
       }
+
+      // Also collect stashed (WIP) work created within the same window
+      let stashOutput = '';
+      try {
+        stashOutput = execSync('git stash list --format="%gs|%ci"', { cwd: repo, encoding: 'utf8' }).trim();
+      } catch (e) {
+        // No stashes in this repo; nothing to do
+      }
+      if (stashOutput) {
+        const windowStashes = [];
+        for (const line of stashOutput.split('\n')) {
+          const pipeIdx = line.lastIndexOf('|');
+          if (pipeIdx === -1) continue;
+          const msg = line.slice(0, pipeIdx).trim();
+          const when = line.slice(pipeIdx + 1).trim();
+          if (when.length < 19 || !msg) continue;
+          const when19 = when.slice(0, 19);
+          if (when19 >= since && when19 <= until) {
+            // "WIP on branch: hash subject" / "On branch: message" -> "branch: subject"
+            windowStashes.push(msg.replace(/^WIP on /, '').replace(/^On /, ''));
+          }
+        }
+        if (windowStashes.length > 0) {
+          if (!allStashes[projectName]) {
+            allStashes[projectName] = [];
+          }
+          allStashes[projectName].push(...windowStashes);
+          totalStashesCount += windowStashes.length;
+        }
+      }
     } catch (e) {
       // Skip repositories that failed (e.g. permission issues or corrupted git refs)
     }
   }
 
-  if (totalCommitsCount === 0) {
-    console.log(`No commits found for ${dateStr}.`);
+  if (totalCommitsCount === 0 && totalStashesCount === 0) {
+    console.log(`No commits or stashed work found for ${dateStr}.`);
     process.exit(0);
   }
 
   // Format the commits input for the AI
   let commitsInput = '';
-  for (const project in allCommits) {
+  const allProjects = new Set([...Object.keys(allCommits), ...Object.keys(allStashes)]);
+  for (const project of allProjects) {
     commitsInput += `\n${project}:\n`;
-    allCommits[project].forEach(c => {
-      commitsInput += `- ${c}\n`;
-    });
+    if (allCommits[project]) {
+      allCommits[project].forEach(c => {
+        commitsInput += `- ${c}\n`;
+      });
+    }
+    if (allStashes[project]) {
+      commitsInput += `Stashed work (work in progress):\n`;
+      allStashes[project].forEach(s => {
+        commitsInput += `- ${s}\n`;
+      });
+    }
   }
 
-  console.log(`Found ${totalCommitsCount} commits across ${Object.keys(allCommits).length} projects.`);
+  const stashNote = totalStashesCount > 0
+    ? ` and ${totalStashesCount} stashed item${totalStashesCount > 1 ? 's' : ''}`
+    : '';
+  console.log(`Found ${totalCommitsCount} commits across ${Object.keys(allCommits).length} projects${stashNote}.`);
   const aiTool = process.env.GENERATE_TASKS_AI || config.aiTool || 'agy';
 
   const printRaw = () => {
     console.log(`\n${dateStr}\n`);
-    for (const project in allCommits) {
+    for (const project of allProjects) {
       console.log(`${project}:`);
-      allCommits[project].forEach(c => {
-        console.log(`- ${c}`);
-      });
+      if (allCommits[project]) {
+        allCommits[project].forEach(c => {
+          console.log(`- ${c}`);
+        });
+      }
+      if (allStashes[project]) {
+        allStashes[project].forEach(s => {
+          console.log(`- Working on: ${s}`);
+        });
+      }
       console.log();
     }
   };
@@ -248,9 +299,10 @@ Rules for the formatting:
 1. For each project, rewrite the commit messages into clear, professional summaries of the work done, written in the past tense (e.g., "Imported the AI Agent floating bar to the AI analytics page" or "Fixed React useEffect dependency warnings in the analytics layout").
 2. Retain relevant technical details and coding jargon (e.g., specific endpoints, hooks, state management, components, databases, or third-party libraries) so that both product/project managers and developers can easily understand what was implemented and the technical context.
 3. If there are multiple similar commits in a project (like multiple tiny bug fixes or WIP commits), consolidate them into a single clear, meaningful bullet point.
-4. Do NOT use emojis.
-5. Capitalize the first letter of each bullet point and ensure correct grammar.
-6. Output ONLY the formatted status report. Do NOT add any surrounding conversation, markdown code block wrappers (like \`\`\`markdown), or extra text.
+4. If a project has items under "Stashed work (work in progress)", include them as separate bullets phrased as ongoing work, starting with "Working on" (e.g., "Working on adding a user settings page").
+5. Do NOT use emojis.
+6. Capitalize the first letter of each bullet point and ensure correct grammar.
+7. Output ONLY the formatted status report. Do NOT add any surrounding conversation, markdown code block wrappers (like \`\`\`markdown), or extra text.
 
 Here are the git commits to format:
 ${commitsInput}
