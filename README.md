@@ -65,6 +65,7 @@ environment variables or a JSON config file.
 | `GENERATE_TASKS_DEPTH`   | `4`               | Max directory depth to search for `.git` folders                      |
 | `GENERATE_TASKS_AI`      | `agy`             | AI CLI to format the report (`agy`, `opencode`, `claude`, `none`, or any `--print`-style CLI) |
 | `GENERATE_TASKS_CONFIG`  | `~/.config/generate-tasks/config.json` | Path to the JSON config file (see below) |
+| `GENERATE_TASKS_AUTHOR`  | (empty)          | Regex fallback for matching your commits in repos with no configured `user.name`/`user.email` |
 
 ```bash
 export GENERATE_TASKS_DIRS="$HOME/Developer:$HOME/work"
@@ -83,6 +84,7 @@ cp config.example.json ~/.config/generate-tasks/config.json
   "scanDirs": ["~/Developer", "~/work"],
   "scanDepth": 4,
   "aiTool": "agy",
+  "authorPattern": "",
   "friendlyNames": {
     "my-backend-repo": "My Backend",
     "my-frontend-repo": "My Frontend"
@@ -92,6 +94,7 @@ cp config.example.json ~/.config/generate-tasks/config.json
 
 - `scanDirs` / `scanDepth` — same as the env vars above; env vars take priority if both are set.
 - `aiTool` — same as `GENERATE_TASKS_AI`; env var takes priority if set.
+- `authorPattern` — same as `GENERATE_TASKS_AUTHOR`. If a repo has no configured `user.name` / `user.email`, this regex (matched against `Name <email>`) decides whose commits count as yours, e.g. `"45Harry|me@work.com"`. Without it, repos lacking a git identity are scanned unfiltered (showing teammates' commits too).
 - `friendlyNames` — maps a repo's directory name to a display name in the report. Any repo not listed falls back to a title-cased version of its directory name (e.g. `my-cool-app` → `My Cool App`), so this is entirely optional.
 
 ---

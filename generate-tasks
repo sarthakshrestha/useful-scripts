@@ -46,6 +46,12 @@ function getScanDirs() {
 
 const SCAN_DEPTH = process.env.GENERATE_TASKS_DEPTH || config.scanDepth || 4;
 
+// Fallback identity used to match "your" commits when a repo has no
+// configured user.name/user.email (e.g. repos cloned from GitHub/GitLab
+// without a local git identity). Regex, matched case-insensitively
+// against "Name <email>".
+const AUTHOR_PATTERN = process.env.GENERATE_TASKS_AUTHOR || config.authorPattern || '';
+
 function getProjectName(repoPath) {
   const dirName = path.basename(repoPath);
   if (friendlyNames[dirName]) {
@@ -164,16 +170,25 @@ function main() {
 
   for (const repo of reposList) {
     try {
+      // Read a git config key, tolerating unset values (git exits 1 when the key is missing)
+      const readGitConfig = (key) => {
+        try {
+          return execFileSync('git', ['config', key], { cwd: repo, encoding: 'utf8' }).trim();
+        } catch (e) {
+          return '';
+        }
+      };
+
       // Find author name/email from git config to search specifically for the user's commits
       let authorFilter = '';
-      try {
-        const email = execSync('git config user.email', { cwd: repo, encoding: 'utf8' }).trim();
-        const name = execSync('git config user.name', { cwd: repo, encoding: 'utf8' }).trim();
-        if (email || name) {
-          authorFilter = `--author="${name}\\|${email}"`;
-        }
-      } catch (err) {
-        // Fallback to searching globally if local config fails
+      const email = readGitConfig('user.email');
+      const name = readGitConfig('user.name');
+      if (email || name) {
+        authorFilter = `--author="${name}\\|${email}"`;
+      } else if (AUTHOR_PATTERN) {
+        // No identity configured for this repo — fall back to the configured
+        // pattern so teammates' commits are excluded (e.g. shared GitHub/GitLab repos)
+        authorFilter = `--author="${AUTHOR_PATTERN}"`;
       }
 
       // Query git commits within the date range
