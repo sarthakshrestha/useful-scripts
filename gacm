@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+#
+# gacm — git add + commit, with an AI-generated commit message.
+#
+# Usage:
+#   gacm "message"           commit staged changes with an explicit message
+#   gacm -m "message"        same as above
+#   gacm -a                  stage all changes, generate message with Antigravity CLI (agy)
+#   gacm -o                  stage all changes, generate message with opencode
+#   gacm -cl                 stage all changes, generate message with Claude Code CLI (claude)
+#   gacm --amend [flags]     amend the previous commit instead of creating a new one
+#
+# If you've already staged changes yourself (`git add`), you can run `gacm`
+# with no flags and it defaults to generating a message with Antigravity CLI.
+#
+# Configuration (env vars):
+#   GACM_ANTIGRAVITY_CMD   command used for -a           (default: agy)
+#   GACM_OPENCODE_CMD      command used for -o            (default: opencode)
+#   GACM_CLAUDE_CMD        command used for -cl            (default: claude)
+#   GACM_MAX_DIFF_CHARS    diff truncation limit for AI prompts (default: 400000)
+
+set -uo pipefail
+
+ANTIGRAVITY_CMD="${GACM_ANTIGRAVITY_CMD:-agy}"
+OPENCODE_CMD="${GACM_OPENCODE_CMD:-opencode}"
+CLAUDE_CMD="${GACM_CLAUDE_CMD:-claude}"
+MAX_DIFF_CHARS="${GACM_MAX_DIFF_CHARS:-400000}"
+
+manual_msg=""
+stage_all=false
+use_opencode=false
+use_claude=false
+amend=false
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --amend)
+      amend=true
+      shift
+      ;;
+    -o)
+      stage_all=true
+      use_opencode=true
+      shift
+      ;;
+    -cl)
+      stage_all=true
+      use_claude=true
+      shift
+      ;;
+    -a)
+      stage_all=true
+      shift
+      ;;
+    -m)
+      if [ -n "${2:-}" ]; then
+        manual_msg="$2"
+        shift 2
+      else
+        echo "Error: -m requires a message argument."
+        exit 1
+      fi
+      ;;
+    *)
+      manual_msg="$1"
+      shift
+      ;;
+  esac
+done
+
+# If a manual message was provided, validate and run the original flow
+if [ -n "$manual_msg" ]; then
+  # Typo detection: reject if message is too short (<=3 chars) or looks like a flag/typo
+  if [ ${#manual_msg} -le 3 ] || [[ "$manual_msg" =~ ^[a-zA-Z0-9]{1,3}$ ]]; then
+    echo "Typo Detected: '$manual_msg' looks like an accidental commit message."
+    echo ""
+    echo "Did you mean to use a flag instead?"
+    echo "  gacm -a   -> stage all + generate message with Antigravity"
+    echo "  gacm -o   -> stage all + generate message with opencode"
+    echo "  gacm -cl  -> stage all + generate message with Claude"
+    echo "  gacm -m \"your message\" -> commit with a specific message"
+    echo ""
+    echo -n "Commit anyway? [y]es / [n]o: "
+    read -r confirm
+    case "$confirm" in
+      [yY][eE][sS]|[yY])
+        git add . && git commit -m "$manual_msg"
+        exit $?
+        ;;
+      *)
+        echo "Commit cancelled."
+        exit 1
+        ;;
+    esac
+  fi
+  git add . && git commit -m "$manual_msg"
+  exit $?
+fi
+
+# If -a, -o, or -cl was requested, stage all changes
+if [ "$stage_all" = true ]; then
+  echo "Staging all changes..."
+  git add .
+fi
+
+# Check for staged changes
+diff_content=$(git diff --cached)
+
+if [ -z "$diff_content" ]; then
+  echo "No staged changes found. Use 'gacm -a' to stage all changes, 'gacm -o' for opencode, 'gacm -cl' for Claude, or stage files manually using 'git add'."
+  exit 1
+fi
+
+commit_msg=""
+
+if [ "$use_opencode" = true ]; then
+  echo "Generating commit message using opencode..."
+  diff_file=$(mktemp)
+  printf '%s\n' "$diff_content" > "$diff_file"
+  commit_msg=$("$OPENCODE_CMD" run -f "$diff_file" "Generate a single-line conventional commit message for the attached git diff. Follow the conventional commits format (e.g., feat(ui): added new button, fix(api): resolved crash, chore: updated dependencies). Output ONLY the final commit message string. Do NOT include markdown formatting, backticks, quotes, or any explanation. Just the raw commit message line." 2>/dev/null)
+  rm -f "$diff_file"
+elif [ "$use_claude" = true ]; then
+  echo "Generating commit message using Claude..."
+  diff_for_ai="$diff_content"
+  if [ "${#diff_for_ai}" -gt "$MAX_DIFF_CHARS" ]; then
+    diff_for_ai="${diff_for_ai:0:$MAX_DIFF_CHARS}"
+    echo "Note: diff is large; truncating to $MAX_DIFF_CHARS characters for Claude."
+  fi
+  commit_msg=$("$CLAUDE_CMD" --print "Generate a single-line conventional commit message for the following git diff. Follow the conventional commits format (e.g., feat(ui): added new button, fix(api): resolved crash, chore: updated dependencies). Output ONLY the final commit message string. Do NOT include markdown formatting, backticks, quotes, or any explanation. Just the raw commit message line.
+
+Diff:
+$diff_for_ai")
+else
+  echo "Generating commit message using Antigravity CLI..."
+  # macOS ARG_MAX is ~1 MB; keep the prompt well under that limit
+  diff_for_ai="$diff_content"
+  if [ "${#diff_for_ai}" -gt "$MAX_DIFF_CHARS" ]; then
+    diff_for_ai="${diff_for_ai:0:$MAX_DIFF_CHARS}"
+    echo "Note: diff is large; truncating to $MAX_DIFF_CHARS characters for Antigravity."
+  fi
+  prompt="You are a helper that generates git commit messages.
+Generate a single-line conventional commit message for the following git diff.
+Follow the conventional commits format (e.g., feat(ui): added new button, fix(api): resolved crash, chore: updated dependencies).
+Output ONLY the final commit message string. Do NOT include markdown formatting, backticks, quotes, or any explanation. Just the raw commit message line.
+
+Here is the diff:
+$diff_for_ai"
+  commit_msg=$("$ANTIGRAVITY_CMD" --print "$prompt")
+fi
+
+if [ -z "$commit_msg" ]; then
+  echo "Failed to generate commit message."
+  exit 1
+fi
+
+# Trim leading/trailing whitespace
+commit_msg=$(echo "$commit_msg" | xargs)
+
+# Strip wrapping quotes and backticks
+while [[ "$commit_msg" == [\`\"\']* || "$commit_msg" == *[\`\"\'] ]]; do
+  commit_msg="${commit_msg#[\`\"\']}"
+  commit_msg="${commit_msg%[\`\"\']}"
+  commit_msg=$(echo "$commit_msg" | xargs)
+done
+
+# Remove case-insensitive "commit:" prefix if present
+if [[ "$commit_msg" == [Cc][Oo][Mm][Mm][Ii][Tt]:* ]]; then
+  commit_msg="${commit_msg#[Cc][Oo][Mm][Mm][Ii][Tt]:}"
+  commit_msg=$(echo "$commit_msg" | xargs)
+fi
+
+# Strip quotes again in case they were inside the prefix
+while [[ "$commit_msg" == [\`\"\']* || "$commit_msg" == *[\`\"\'] ]]; do
+  commit_msg="${commit_msg#[\`\"\']}"
+  commit_msg="${commit_msg%[\`\"\']}"
+  commit_msg=$(echo "$commit_msg" | xargs)
+done
+
+echo -e "\nProposed Commit Message:\n\033[36m$commit_msg\033[0m\n"
+
+# Build commit command
+commit_cmd=(git commit)
+if [ "$amend" = true ]; then
+  commit_cmd=(git commit --amend)
+fi
+
+# Ask for confirmation
+echo -n "Apply commit? [y]es / [n]o / [e]dit: "
+read -r confirm
+case "$confirm" in
+  [yY][eE][sS]|[yY])
+    "${commit_cmd[@]}" -m "$commit_msg"
+    ;;
+  [eE][dD][iI][tT]|[eE])
+    "${commit_cmd[@]}" -e -m "$commit_msg"
+    ;;
+  *)
+    echo "Commit cancelled."
+    ;;
+esac

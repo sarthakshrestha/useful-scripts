@@ -1,0 +1,9 @@
+{
+  "scanDirs": ["~/Developer", "~/work"],
+  "scanDepth": 4,
+  "aiTool": "agy",
+  "friendlyNames": {
+    "my-backend-repo": "My Backend",
+    "my-frontend-repo": "My Frontend"
+  }
+}

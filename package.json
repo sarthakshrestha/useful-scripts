@@ -1,0 +1,13 @@
+{
+  "name": "useful-scripts",
+  "version": "1.0.0",
+  "description": "A small collection of dev CLI scripts: generate-tasks (standup reports from git history) and gacm (AI-generated commit messages).",
+  "bin": {
+    "generate-tasks": "./generate-tasks",
+    "gacm": "./gacm"
+  },
+  "engines": {
+    "node": ">=14"
+  },
+  "license": "MIT"
+}

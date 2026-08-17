@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+
+const { execSync, execFileSync } = require('child_process');
+const path = require('path');
+const os = require('os');
+const fs = require('fs');
+
+const HOME = os.homedir();
+
+// ---------------------------------------------------------------------------
+// Config
+//
+// Everything here can be overridden without touching this file:
+//   - env vars: GENERATE_TASKS_DIRS, GENERATE_TASKS_DEPTH, GENERATE_TASKS_AI,
+//     GENERATE_TASKS_CONFIG
+//   - a JSON config file (default: ~/.config/generate-tasks/config.json)
+//
+// See README.md for details.
+// ---------------------------------------------------------------------------
+
+function loadConfig() {
+  const configPath = process.env.GENERATE_TASKS_CONFIG ||
+    path.join(HOME, '.config', 'generate-tasks', 'config.json');
+  try {
+    if (fs.existsSync(configPath)) {
+      return JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    }
+  } catch (e) {
+    console.error(`Warning: failed to parse config at ${configPath}: ${e.message}`);
+  }
+  return {};
+}
+
+const config = loadConfig();
+const friendlyNames = config.friendlyNames || {};
+
+function getScanDirs() {
+  const fromEnv = process.env.GENERATE_TASKS_DIRS;
+  const fromConfig = Array.isArray(config.scanDirs) ? config.scanDirs.join(':') : null;
+  const raw = fromEnv || fromConfig || path.join(HOME, 'Developer');
+  return raw
+    .split(':')
+    .filter(Boolean)
+    .map(d => (d.startsWith('~') ? path.join(HOME, d.slice(1)) : d));
+}
+
+const SCAN_DEPTH = process.env.GENERATE_TASKS_DEPTH || config.scanDepth || 4;
+
+function getProjectName(repoPath) {
+  const dirName = path.basename(repoPath);
+  if (friendlyNames[dirName]) {
+    return friendlyNames[dirName];
+  }
+  // Fall back to turning "my-project" into "My Project"
+  return dirName
+    .replace(/[-_]/g, ' ')
+    .replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function formatLocalISO(date) {
+  const pad = num => String(num).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const mm = pad(date.getMonth() + 1);
+  const dd = pad(date.getDate());
+  const hh = pad(date.getHours());
+  const min = pad(date.getMinutes());
+  const ss = pad(date.getSeconds());
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}:${ss}`;
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  let targetDate = new Date(); // Default: today
+  let isRange = false;
+
+  if (args[0] === 'yesterday') {
+    targetDate.setDate(targetDate.getDate() - 1);
+  } else if (args[0] && !isNaN(args[0])) {
+    // e.g. "generate-tasks 2" -> last 2 days
+    isRange = true;
+    const daysAgo = parseInt(args[0], 10);
+    targetDate.setDate(targetDate.getDate() - daysAgo);
+  } else if (args[0]) {
+    // e.g. "generate-tasks 2026-05-19"
+    const parsed = Date.parse(args[0]);
+    if (!isNaN(parsed)) {
+      targetDate = new Date(parsed);
+    } else {
+      console.error("Invalid arguments. Usage:\n  generate-tasks             (today's tasks)\n  generate-tasks yesterday   (yesterday's tasks)\n  generate-tasks <days-ago>  (tasks from the last N days)\n  generate-tasks YYYY-MM-DD  (tasks for a specific date)");
+      process.exit(1);
+    }
+  }
+
+  // Calculate since and until
+  let since, until;
+  if (args[0] === 'yesterday' || (args[0] && isNaN(args[0]) && args[0] !== 'today')) {
+    // Specific single day (yesterday or YYYY-MM-DD)
+    const start = new Date(targetDate);
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(targetDate);
+    end.setHours(23, 59, 59, 999);
+    since = formatLocalISO(start);
+    until = formatLocalISO(end);
+  } else if (isRange) {
+    // Last N days up to now
+    const start = new Date(targetDate);
+    start.setHours(0, 0, 0, 0);
+    since = formatLocalISO(start);
+    until = formatLocalISO(new Date());
+  } else {
+    // Today
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    since = formatLocalISO(start);
+    until = formatLocalISO(new Date());
+  }
+
+  // Format the date header
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const day = targetDate.getDate();
+  const month = monthNames[targetDate.getMonth()];
+  const getOrdinal = (d) => {
+    if (d > 3 && d < 21) return 'th';
+    switch (d % 10) {
+      case 1:  return "st";
+      case 2:  return "nd";
+      case 3:  return "rd";
+      default: return "th";
+    }
+  };
+  const dateStr = isRange
+    ? `From ${day}${getOrdinal(day)} ${month} to Now`
+    : `${day}${getOrdinal(day)} ${month}`;
+
+  console.log(`Scanning git repositories for commits between ${since} and ${until}...`);
+
+  // Find all git repositories under the configured scan directories
+  const scanDirs = getScanDirs().filter(d => fs.existsSync(d));
+  if (scanDirs.length === 0) {
+    console.error(`No scan directories found. Checked: ${getScanDirs().join(', ')}`);
+    console.error('Set GENERATE_TASKS_DIRS (colon-separated) or "scanDirs" in your config file to point at your projects folder(s). See README.md.');
+    process.exit(1);
+  }
+
+  let reposList = [];
+  try {
+    const quotedDirs = scanDirs.map(d => `"${d}"`).join(' ');
+    const findOutput = execSync(`find ${quotedDirs} -maxdepth ${SCAN_DEPTH} -name ".git" -type d 2>/dev/null`, { encoding: 'utf8' }).trim();
+    if (findOutput) {
+      reposList = findOutput.split('\n').map(p => path.dirname(p));
+    }
+  } catch (e) {
+    console.error('Error scanning directories for git repos:', e.message);
+  }
+
+  if (reposList.length === 0) {
+    console.log("No git repositories found to scan.");
+    process.exit(0);
+  }
+
+  // Aggregate commits
+  const allCommits = {};
+  let totalCommitsCount = 0;
+
+  for (const repo of reposList) {
+    try {
+      // Find author name/email from git config to search specifically for the user's commits
+      let authorFilter = '';
+      try {
+        const email = execSync('git config user.email', { cwd: repo, encoding: 'utf8' }).trim();
+        const name = execSync('git config user.name', { cwd: repo, encoding: 'utf8' }).trim();
+        if (email || name) {
+          authorFilter = `--author="${name}\\|${email}"`;
+        }
+      } catch (err) {
+        // Fallback to searching globally if local config fails
+      }
+
+      // Query git commits within the date range
+      const cmd = `git log ${authorFilter} --since="${since}" --until="${until}" --pretty=format:"%s" --no-merges`;
+      const logOutput = execSync(cmd, { cwd: repo, encoding: 'utf8' }).trim();
+
+      if (logOutput) {
+        const projectName = getProjectName(repo);
+        const commits = logOutput.split('\n').filter(Boolean);
+        if (commits.length > 0) {
+          if (!allCommits[projectName]) {
+            allCommits[projectName] = [];
+          }
+          allCommits[projectName].push(...commits);
+          totalCommitsCount += commits.length;
+        }
+      }
+    } catch (e) {
+      // Skip repositories that failed (e.g. permission issues or corrupted git refs)
+    }
+  }
+
+  if (totalCommitsCount === 0) {
+    console.log(`No commits found for ${dateStr}.`);
+    process.exit(0);
+  }
+
+  // Format the commits input for the AI
+  let commitsInput = '';
+  for (const project in allCommits) {
+    commitsInput += `\n${project}:\n`;
+    allCommits[project].forEach(c => {
+      commitsInput += `- ${c}\n`;
+    });
+  }
+
+  console.log(`Found ${totalCommitsCount} commits across ${Object.keys(allCommits).length} projects.`);
+  const aiTool = process.env.GENERATE_TASKS_AI || config.aiTool || 'agy';
+
+  const printRaw = () => {
+    console.log(`\n${dateStr}\n`);
+    for (const project in allCommits) {
+      console.log(`${project}:`);
+      allCommits[project].forEach(c => {
+        console.log(`- ${c}`);
+      });
+      console.log();
+    }
+  };
+
+  if (aiTool === 'none') {
+    printRaw();
+    return;
+  }
+
+  console.log(`Formatting task summary using ${aiTool}...`);
+
+  const prompt = `You are an AI assistant that formats raw git commits into a professional daily standup/status report.
+For the date "${dateStr}", format the following git commits from different projects into a clean, professional bulleted list of accomplishments.
+
+Follow this exact structure for the output:
+[Formatted Date]
+
+[Project Name 1]
+- [Accomplishment 1]
+- [Accomplishment 2]
+
+[Project Name 2]
+- [Accomplishment 1]
+
+Rules for the formatting:
+1. For each project, rewrite the commit messages into clear, professional summaries of the work done, written in the past tense (e.g., "Imported the AI Agent floating bar to the AI analytics page" or "Fixed React useEffect dependency warnings in the analytics layout").
+2. Retain relevant technical details and coding jargon (e.g., specific endpoints, hooks, state management, components, databases, or third-party libraries) so that both product/project managers and developers can easily understand what was implemented and the technical context.
+3. If there are multiple similar commits in a project (like multiple tiny bug fixes or WIP commits), consolidate them into a single clear, meaningful bullet point.
+4. Do NOT use emojis.
+5. Capitalize the first letter of each bullet point and ensure correct grammar.
+6. Output ONLY the formatted status report. Do NOT add any surrounding conversation, markdown code block wrappers (like \`\`\`markdown), or extra text.
+
+Here are the git commits to format:
+${commitsInput}
+`;
+
+  try {
+    let formattedOutput;
+    if (aiTool === 'opencode') {
+      formattedOutput = execFileSync('opencode', ['run', prompt], { encoding: 'utf8' });
+    } else {
+      // Any CLI that accepts a prompt via `--print` (agy, claude, etc.)
+      formattedOutput = execFileSync(aiTool, ['--print', prompt], { encoding: 'utf8' });
+    }
+    console.log('\n=======================================\n');
+    console.log(formattedOutput.trim());
+    console.log('\n=======================================\n');
+  } catch (err) {
+    console.error(`\nFailed to run "${aiTool}" (${err.code === 'ENOENT' ? 'command not found' : err.message}). Showing raw git commits instead:\n`);
+    printRaw();
+  }
+}
+
+main();
