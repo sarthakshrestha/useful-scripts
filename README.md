@@ -43,6 +43,9 @@ a given time window (matched against each repo's `git config user.name` /
 rewrite as polished bullet points for a standup/status update. If no AI tool
 is configured or available, it just prints the raw commit list.
 
+Stashed (WIP) work created within the same window is also picked up and
+shown as "Working on ..." bullets, so nothing you've stashed is forgotten.
+
 ### Usage
 
 ```bash
